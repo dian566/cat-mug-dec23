@@ -52,9 +52,48 @@ def validate(path: str) -> None:
         raise ValueError(f"entry.png is {width}x{height}, expected square")
 
 
+def walk_chunks(path: str) -> list[str]:
+    """Return the PNG chunk names in order, checking every CRC.
+
+    The gate asks for a *whole* PNG: a file that starts with a good
+    header but is cut off mid-stream would pass validate() above and
+    still be rejected. Walking the chunk list proves the file ends
+    with IEND and that no chunk was corrupted on the way into the repo.
+    """
+    import struct
+    import zlib
+
+    names: list[str] = []
+    with open(path, "rb") as fh:
+        blob = fh.read()
+    offset = len(PNG_SIGNATURE)
+    while offset + 8 <= len(blob):
+        (length,) = struct.unpack(">I", blob[offset : offset + 4])
+        name = blob[offset + 4 : offset + 8]
+        data = blob[offset + 8 : offset + 8 + length]
+        if len(data) != length:
+            raise ValueError(f"chunk {name!r} truncated at {len(data)}/{length}")
+        crc_at = offset + 8 + length
+        (stored_crc,) = struct.unpack(">I", blob[crc_at : crc_at + 4])
+        if zlib.crc32(name + data) & 0xFFFFFFFF != stored_crc:
+            raise ValueError(f"chunk {name!r} has a bad CRC")
+        names.append(name.decode("ascii"))
+        offset = crc_at + 4
+        if name == b"IEND":
+            break
+    if not names or names[0] != "IHDR":
+        raise ValueError(f"first chunk is {names[:1]}, expected IHDR")
+    if names[-1] != "IEND":
+        raise ValueError(f"last chunk is {names[-1]}, expected IEND (truncated?)")
+    if "IDAT" not in names:
+        raise ValueError("no IDAT chunk: the picture has no pixel data")
+    return names
+
+
 def main() -> None:
     source = os.path.join(HERE, "entry.png")
     validate(source)
+    walk_chunks(source)
     os.makedirs("/output", exist_ok=True)
     shutil.copyfile(source, "/output/entry.png")
 
